@@ -41,15 +41,12 @@ sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-
 
 ### 3.2 準備海綿寶寶圖片素材（僅圖片模式需要）
 
-因圖片集體積約 `1.2 GB` 未直接納入 Git，請使用以下任一方式取得並放置於 `asset/spongebob_frames/`：
+本專案已於 `asset/spongebob_frames/` 內建 **616 張**海綿寶寶影格圖片，clone 後即可直接遊玩。若想自行額外擴充更多集數的圖片，可執行下載腳本：
 
-- **方式 A（執行下載腳本）**：
-  ```bash
-  pip3 install requests
-  python3 asset/download_spongebob_frames.py
-  ```
-- **方式 B（解壓圖片壓縮包 `spongebob_frames.zip`）**：
-  將 `spongebob_frames.zip` 解壓縮至專案根目錄（確保路徑為 `asset/spongebob_frames/*.jpg`）。
+```bash
+pip3 install requests
+python3 asset/download_spongebob_frames.py
+```
 
 ---
 

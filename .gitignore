@@ -1,7 +1,6 @@
 server
 client
 saves/
-asset/spongebob_frames/
 asset/images/
 *.zip
 *:Zone.Identifier
