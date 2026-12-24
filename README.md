@@ -5,11 +5,10 @@
 
 本專案實作多人線上版《妙語說書人（Dixit Online）》，採用 **Stateful Server & Stateful Client** 與 **Dialog Control** 架構：
 
-- **純 C 網路核心**：Server 與 Client 通訊皆以純 C POSIX Socket、`select()` 多工與 `pthread`（計時防呆／GUI 接收執行緒）實作，支援多房間並行與即時聊天。
-- **三種遊玩介面**：
-  1. **文字指令版（`client` + `server`）**：使用 600 個繁體中文詞語牌，支援完整指令與雙端防呆。
-  2. **方向鍵互動版（`new_client` + `server`）**：支援在出題、選牌、投票階段直接按 `↑` / `↓` + `Enter` 選牌，免手動輸入指令。
-  3. **海綿寶寶圖片版（`gui_client` + `gui_server`）**：在文字大廳輸入 `/gui`（或加上 `--gui` 參數／修改 `DEFAULT_GUI_MODE`）開啟 GTK 3 視窗，以海綿寶寶影格圖片當作卡牌，透過點擊圖片與對話框遊玩，右側即時顯示分數看板（自己的分數置頂標記）。
+- **純 C 網路核心**：Server 與 Client 通訊皆以純 C POSIX Socket、`select()` 多工與 `pthread`（計時防呆與視窗接收執行緒）實作，支援多房間並行與即時聊天。
+- **雙模式遊玩介面（`client.c` + `server.c`）**：
+  1. **文字指令模式**：使用 `words.txt` 的 600 個繁體中文詞語牌，支援完整文字指令與雙端防呆。
+  2. **海綿寶寶圖片視窗模式**：在文字大廳輸入 `/gui`（或加上 `--gui` 參數／修改 `DEFAULT_GUI_MODE`）開啟 GTK 3 視窗，以海綿寶寶影格圖片當作卡牌，透過點擊圖片與對話框遊玩，右側即時顯示分數看板（自己的分數置頂標記）。
 - **嚴格模式隔離**：圖片房間（`GUI_` 前綴）與普通文字房間互不相通，各自使用獨立牌庫與存檔。
 
 ---
@@ -19,15 +18,12 @@
 | 檔案／目錄 | 說明 |
 | :--- | :--- |
 | `protocol.h` | 共用常數、`GameState` 與 `MessageType` 通訊協定代碼定義 |
-| `server.c` | 文字版 Stateful Server（`select()` + `pthread` 計時防呆 + 存讀檔 + 斷線處理） |
-| `client.c` | 文字指令版 Stateful Client（本地手牌／詞語池防呆、投票階段顯示描述） |
-| `new_client.c` | 方向鍵互動版 Client（`termios` 非規範模式，`↑`/`↓` 選牌，非 TTY 自動退回 `fgets`） |
-| `gui_server.c` | 雙牌庫 Server（同時支援文字房間與海綿寶寶圖片房間，並廣播即時分數看板） |
-| `gui_client.c` | 文字 + GTK 3 雙模式 Client（大廳 `/gui` 切換、POSIX `pthread` + `select` 接收） |
-| `makefile` | 一鍵編譯 `server`、`client`、`new_client`、`gui_server`、`gui_client` |
+| `server.c` | 雙牌庫 Stateful Server（同時支援文字房間與海綿寶寶圖片房間，並廣播即時分數看板） |
+| `client.c` | 文字 + GTK 3 雙模式 Stateful Client（大廳 `/gui` 切換、POSIX `pthread` + `select()` 接收） |
+| `makefile` | 一鍵編譯 `server` 與 `client` |
 | `words.txt` | 600 個不重複繁體中文詞語資料庫 |
 | `request.txt` | 編譯與執行環境所需套件清單 |
-| `run_test.sh` | 一鍵啟動 **1 Server + 3 Clients**（`tmux` 四窗格，支援文字版／方向鍵版／圖片版） |
+| `run_test.sh` | 一鍵啟動 **1 Server + 3 Clients**（`tmux` 四窗格，支援文字版與圖片視窗版） |
 | `asset/download_spongebob_frames.py` | 從 `everyfra.me` 每 20 幀下載 1 張海綿寶寶影格圖片的工具腳本 |
 | `demo_simulation.py` | 自動化端到端測試腳本 |
 
@@ -35,7 +31,7 @@
 
 ## 3. 環境安裝與素材準備
 
-> 本專案使用 Linux POSIX Socket、`<termios.h>` 與 GTK 3，在 Windows 上請使用 **WSL (Ubuntu 22.04+)** 或原生 Linux 環境。
+> 本專案使用 Linux POSIX Socket 與 GTK 3，在 Windows 上請使用 **WSL (Ubuntu 22.04+)** 或原生 Linux 環境。
 
 ### 3.1 安裝系統與編譯套件
 
@@ -52,7 +48,7 @@ sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-
   pip3 install requests
   python3 asset/download_spongebob_frames.py
   ```
-- **方式 B（從雲端硬碟下載壓縮包 `spongebob_frames.zip`）**：
+- **方式 B（解壓圖片壓縮包 `spongebob_frames.zip`）**：
   將 `spongebob_frames.zip` 解壓縮至專案根目錄（確保路徑為 `asset/spongebob_frames/*.jpg`）。
 
 ---
@@ -65,7 +61,7 @@ sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-
 make
 ```
 
-成功後會產生 5 個執行檔：`server`、`client`、`new_client`、`gui_server`、`gui_client`。
+成功後會產生 `server` 與 `client` 兩個執行檔。
 
 ---
 
@@ -75,9 +71,8 @@ make
 
 ```bash
 ./run_test.sh          # 互動選單選擇模式
-./run_test.sh cli      # 文字指令版 (server + 3 個 client)
-./run_test.sh new      # 方向鍵互動版 (server + 3 個 new_client)
-./run_test.sh gui      # 海綿寶寶圖片版 (gui_server + 3 個 gui_client --gui)
+./run_test.sh cli      # 文字指令版 (1 server + 3 個 client --cli)
+./run_test.sh gui      # 圖片視窗版 (1 server + 3 個 client --gui)
 ```
 
 > 亦可自訂 Port 與回合限時秒數，例如：`./run_test.sh gui 8888 60`。在 `tmux` 四窗格中可使用滑鼠點擊切換視窗。
@@ -86,28 +81,25 @@ make
 
 1. **啟動 Server**（啟動時會自動顯示本機 `Server IP`、Port 與限時秒數）：
    ```bash
-   ./server 8888 60        # 文字版
-   # 或
-   ./gui_server 8888 60    # 支援文字 + 海綿寶寶圖片版
+   ./server 8888 60
    ```
 2. **啟動 Client**：
    ```bash
-   ./client 127.0.0.1 8888 王屹閎
-   ./new_client 127.0.0.1 8888 蕭立喆
-   ./gui_client 127.0.0.1 8888 小美        # 預設文字模式，於大廳輸入 /gui 開啟視窗
-   ./gui_client 127.0.0.1 8888 小美 --gui  # 直接以圖片視窗模式啟動
+   ./client 127.0.0.1 8888 王屹閎        # 依預設模式啟動（預設文字模式，於大廳輸入 /gui 開啟視窗）
+   ./client 127.0.0.1 8888 蕭立喆 --cli  # 強制以文字指令模式啟動
+   ./client 127.0.0.1 8888 小美 --gui    # 強制以圖片視窗模式啟動
    ```
-   > **預設模式調整**：可在 `gui_client.c` 頂端的 `#define DEFAULT_GUI_MODE 0` 改為 `1`（預設直接進圖片視窗）或維持 `0`（預設普通文字模式）。
+   > **預設模式調整**：可在 `client.c` 頂端的 `#define DEFAULT_GUI_MODE 0` 改為 `1`（預設直接進圖片視窗）或維持 `0`（預設普通文字模式）。
 
 ### 5.3 跨電腦連線
 
-只需其中一台電腦啟動 Server，啟動後終端機橫幅會印出 `Server IP` 與 `Port`。其餘電腦執行 Client 時將 `127.0.0.1` 換成該 Server IP 即可連線（若 Server 開在 Windows 的 WSL2 內，請以系統管理員權限在 PowerShell 設定 `netsh interface portproxy` 轉發埠號並放行防火牆）。
+只需其中一台電腦啟動 `./server`，啟動後終端機橫幅會印出 `Server IP` 與 `Port`。其餘電腦執行 `./client` 時將 `127.0.0.1` 換成該 Server IP 即可連線（若 Server 開在 Windows 的 WSL2 內，請以系統管理員權限在 PowerShell 設定 `netsh interface portproxy` 轉發埠號並放行防火牆）。
 
 ---
 
 ## 6. 操作手冊
 
-### 6.1 文字指令版（`client`）
+### 6.1 文字指令模式
 
 基本對局流程：
 1. **加入房間**：輸入 `/join room1`（顯示順位 `Player 1`、`Player 2`、`Player 3`...，滿 3 人可開局）。
@@ -121,6 +113,7 @@ make
 
 | 指令 | 說明 | 備註 |
 | :--- | :--- | :--- |
+| `/gui` | 切換至圖片視窗模式 | 僅限大廳（`STATE_LOBBY`） |
 | `/nick <暱稱>` | 修改個人暱稱 | `STATE_ROUND_WAIT` 期間禁止 |
 | `/rooms` | 查詢目前可用房間 | `STATE_ROUND_WAIT` 期間禁止 |
 | `/join <房名>` | 建立或加入房間 | 僅限大廳（`STATE_LOBBY`） |
@@ -136,13 +129,7 @@ make
 | `/hand` / `/state` | 查看本地手牌 / 狀態機資訊 | 本地查詢 |
 | `/quit` 或 `Ctrl+D` | 正常離線並退出程式 | 另支援 `Ctrl+C` 優雅離線 |
 
-### 6.2 方向鍵互動版（`new_client`）
-
-包含 `client` 的所有指令與功能，並新增鍵盤快捷操作：
-- 輪到 `/story`、`/pick`、`/vote` 時，直接按 **`↑` / `↓`** 即可喚出與移動選牌游標（投票時會自動跳過自己出的牌），按 **`Enter`** 確認送出（說書人選完牌後再直接輸入描述按 `Enter`）。
-- 按 **`Esc`**（或 `q`）可取消選牌；按 **`/`** 可無縫切換輸入 `/leave`、`/surrender` 等指令。
-
-### 6.3 海綿寶寶圖片版（`gui_client` + `gui_server`）
+### 6.2 圖片視窗模式
 
 1. 在文字模式大廳輸入 `/gui`（或啟動時加 `--gui`）開啟視窗。
 2. 透過上方工具列按鈕執行：**改暱稱**、**房間列表**、**建立/加入房間**、**開始遊戲**、**離開房間**、**存檔**、**讀檔(房主)**、**認輸**、**切換回指令模式**（僅大廳可切換）。
@@ -199,7 +186,7 @@ make
 | :--- | :--- | :--- | :--- |
 | `101` | `MSG_REQ_NICK` | 1 | `(string nickname)` 設定自訂暱稱 |
 | `102` | `MSG_REQ_ROOMS` | 0 | 無參數，查詢目前並行房間列表 |
-| `103` | `MSG_REQ_JOIN` | 1 | `(string room_id)` 加入或建立指定房間（GUI 模式房間以 `GUI_` 前綴區隔） |
+| `103` | `MSG_REQ_JOIN` | 1 | `(string room_id)` 加入或建立指定房間（圖片模式房間以 `GUI_` 前綴區隔） |
 | `104` | `MSG_REQ_LEAVE` | 0 | 無參數，離開目前房間返回大廳（例外動作：任何回合狀態皆允許） |
 | `105` | `MSG_REQ_START` | 0 | 無參數，請求開始遊戲（需 `>= 3` 人） |
 | `106` | `MSG_REQ_STORY` | 2 | `(int card_idx 1..6, string clue)` 說書人出牌與描述 |
@@ -235,4 +222,4 @@ make
 - **`無法載入 words.txt`**：請確認終端機目前所在目錄（`pwd`）與 `words.txt` 在同一層。
 - **`海綿寶寶圖片牌庫數量不足`**：請確認 `asset/spongebob_frames/` 內已有下載或解壓後的 `.jpg` 圖片（至少 18 張）。
 - **`無法初始化 GTK 視窗`**：請確認環境支援圖形輸出（WSL2 需啟用 WSLg 或設定 `DISPLAY=:0`）。
-- **`bind: Address already in use`**：代表前一個 Server 仍佔用該 Port，請執行 `pkill -f "./server"` / `pkill -f "./gui_server"` 或改用其他 Port。
+- **`bind: Address already in use`**：代表前一個 Server 仍佔用該 Port，請執行 `pkill -f "./server"` 或改用其他 Port。

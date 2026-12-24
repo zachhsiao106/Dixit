@@ -9,6 +9,8 @@
 #include <time.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <dirent.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -57,6 +59,7 @@ typedef struct {
     time_t phase_deadline;
     bool warned_10s;
     time_t next_round_at;
+    bool is_gui_room;
 } Room;
 
 typedef struct {
@@ -70,8 +73,11 @@ typedef struct {
     int recv_len;
 } ClientConn;
 
+// 全域變數與互斥鎖
 static char g_words_db[MAX_WORDS_DB][MAX_WORD_LEN];
 static int g_total_words = 0;
+static char g_frames_db[MAX_WORDS_DB][MAX_WORD_LEN];
+static int g_total_frames = 0;
 
 static ClientConn g_clients[MAX_CLIENTS];
 static Room g_rooms[MAX_ROOMS];
@@ -168,11 +174,61 @@ static bool load_words_database(const char *filepath) {
     return (g_total_words >= 500);
 }
 
+static bool is_gui_room_name(const char *name) {
+    return (name != NULL && strncmp(name, "GUI_", 4) == 0);
+}
+
+static int cmp_frame_name(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static bool has_valid_image_ext(const char *name) {
+    if (!name || strchr(name, ':') != NULL) return false;
+    size_t len = strlen(name);
+    if (len < 5 || len >= MAX_WORD_LEN) return false;
+    const char *dot = strrchr(name, '.');
+    if (!dot) return false;
+    char ext[16] = {0};
+    size_t elen = strlen(dot);
+    if (elen >= sizeof(ext)) return false;
+    for (size_t i = 0; i < elen; ++i) {
+        ext[i] = (char)tolower((unsigned char)dot[i]);
+    }
+    return (strcmp(ext, ".jpg") == 0 || strcmp(ext, ".jpeg") == 0 || strcmp(ext, ".png") == 0);
+}
+
+static int load_frames_database(void) {
+    const char *candidates[] = {"asset/spongebob_frames", "../spongebob_frames"};
+    g_total_frames = 0;
+    for (int c = 0; c < 2; ++c) {
+        DIR *dir = opendir(candidates[c]);
+        if (!dir) continue;
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL && g_total_frames < MAX_WORDS_DB) {
+            if (has_valid_image_ext(ent->d_name)) {
+                safe_copy(g_frames_db[g_total_frames], MAX_WORD_LEN, ent->d_name);
+                g_total_frames++;
+            }
+        }
+        closedir(dir);
+        if (g_total_frames > 0) break;
+    }
+    if (g_total_frames > 1) {
+        qsort(g_frames_db, (size_t)g_total_frames, MAX_WORD_LEN, cmp_frame_name);
+    }
+    return g_total_frames;
+}
+
 static void shuffle_room_deck(Room *room) {
-    for (int i = 0; i < g_total_words; ++i) {
+    int deck_size = room->is_gui_room ? g_total_frames : g_total_words;
+    if (deck_size <= 0) {
+        room->deck_top = 0;
+        return;
+    }
+    for (int i = 0; i < deck_size; ++i) {
         room->deck_indices[i] = i;
     }
-    for (int i = g_total_words - 1; i > 0; --i) {
+    for (int i = deck_size - 1; i > 0; --i) {
         int j = rand() % (i + 1);
         int tmp = room->deck_indices[i];
         room->deck_indices[i] = room->deck_indices[j];
@@ -182,14 +238,18 @@ static void shuffle_room_deck(Room *room) {
 }
 
 static void deal_cards_to_room(Room *room) {
+    int deck_size = room->is_gui_room ? g_total_frames : g_total_words;
+    if (deck_size <= 0) return;
     for (int i = 0; i < room->player_count; ++i) {
         RoomPlayer *p = &room->players[i];
         if (!p->active || !p->is_online) continue;
         while (p->hand_count < HAND_SIZE) {
-            if (room->deck_top >= g_total_words) {
+            if (room->deck_top >= deck_size) {
                 shuffle_room_deck(room);
             }
-            const char *w = g_words_db[room->deck_indices[room->deck_top++]];
+            const char *w = room->is_gui_room
+                            ? g_frames_db[room->deck_indices[room->deck_top++]]
+                            : g_words_db[room->deck_indices[room->deck_top++]];
             safe_copy(p->hand[p->hand_count], MAX_WORD_LEN, w);
             p->hand_count++;
         }
@@ -213,8 +273,21 @@ static void sync_room_state_to_all(const Room *room) {
         const RoomPlayer *p = &room->players[i];
         if (!p->active || !p->is_online || p->fd < 0) continue;
         int is_st = (i == room->storyteller_idx) ? 1 : 0;
-        send_packet(p->fd, MSG_RES_STATE, "%d|%d|%d|%s|%d",(int)room->state, room->round_num, is_st, st_nick, g_round_timeout);
+        send_packet(p->fd, MSG_RES_STATE, "%d|%d|%d|%s|%d",
+                    (int)room->state, room->round_num, is_st, st_nick, g_round_timeout);
     }
+}
+
+static void broadcast_gui_scoreboard(const Room *room) {
+    if (!room || !room->is_gui_room) return;
+    char buf[MAX_LINE_LEN];
+    int off = snprintf(buf, sizeof(buf), "[SCOREBOARD]");
+    for (int i = 0; i < room->player_count; ++i) {
+        const RoomPlayer *p = &room->players[i];
+        if (!p->active) continue;
+        off += snprintf(buf + off, sizeof(buf) - (size_t)off, "|%s:%d", p->nickname, p->score);
+    }
+    broadcast_room_packet(room, -1, MSG_RES_INFO, "%s", buf);
 }
 
 static int count_online_in_room(const Room *room) {
@@ -369,6 +442,7 @@ static void start_round(Room *room) {
                 st->nickname, g_round_timeout);
         }
     }
+    broadcast_gui_scoreboard(room);
 }
 
 static void transition_to_others_submit(Room *room) {
@@ -545,17 +619,32 @@ static void evaluate_round_scores(Room *room) {
 
     char report[MAX_LINE_LEN];
     int off = 0;
-    off += snprintf(report + off, sizeof(report) - (size_t)off,
-        "\n==================== [第 %d 回合結算報告] ====================\n"
-        "說書人【%s】的描述：「%s」\n"
-        "說書人的正確詞語牌：(%d) 【%s】\n\n[各詞語牌出牌者揭曉]：\n",
-        room->round_num, st->nickname, room->current_clue, st_pool_idx + 1, st->chosen_word);
-
-    for (int k = 0; k < room->pool_count; ++k) {
+    if (room->is_gui_room) {
         off += snprintf(report + off, sizeof(report) - (size_t)off,
-            "  (%d) 「%s」 —— 出牌者：【%s】%s\n",
-            k + 1, room->pool[k].word, room->pool[k].owner_nick,
-            (k == st_pool_idx) ? " (★說書人正解)" : "");
+            "\n==================== [第 %d 回合結算報告] ====================\n"
+            "說書人【%s】的描述：「%s」\n"
+            "說書人的正確圖片：第 (%d) 張\n\n[各圖片出牌者揭曉]：\n",
+            room->round_num, st->nickname, room->current_clue, st_pool_idx + 1);
+
+        for (int k = 0; k < room->pool_count; ++k) {
+            off += snprintf(report + off, sizeof(report) - (size_t)off,
+                "  (%d) 圖片 #%d —— 出牌者：【%s】%s\n",
+                k + 1, k + 1, room->pool[k].owner_nick,
+                (k == st_pool_idx) ? " (★說書人正解)" : "");
+        }
+    } else {
+        off += snprintf(report + off, sizeof(report) - (size_t)off,
+            "\n==================== [第 %d 回合結算報告] ====================\n"
+            "說書人【%s】的描述：「%s」\n"
+            "說書人的正確詞語牌：(%d) 【%s】\n\n[各詞語牌出牌者揭曉]：\n",
+            room->round_num, st->nickname, room->current_clue, st_pool_idx + 1, st->chosen_word);
+
+        for (int k = 0; k < room->pool_count; ++k) {
+            off += snprintf(report + off, sizeof(report) - (size_t)off,
+                "  (%d) 「%s」 —— 出牌者：【%s】%s\n",
+                k + 1, room->pool[k].word, room->pool[k].owner_nick,
+                (k == st_pool_idx) ? " (★說書人正解)" : "");
+        }
     }
 
     off += snprintf(report + off, sizeof(report) - (size_t)off, "\n[各玩家得分與累計總分 (達 %d 分獲勝)]：\n", WINNING_SCORE);
@@ -574,6 +663,7 @@ static void evaluate_round_scores(Room *room) {
         "==============================================================");
 
     broadcast_room_packet(room, -1, MSG_RES_RESULT, "%s", report);
+    broadcast_gui_scoreboard(room);
 
     int winner_idx = -1;
     int max_score = -1;
@@ -594,6 +684,7 @@ static void evaluate_round_scores(Room *room) {
             room->players[i].score = 0;
             room->players[i].hand_count = 0;
         }
+        broadcast_gui_scoreboard(room);
         shuffle_room_deck(room);
         room->round_num = 1;
         return;
@@ -653,6 +744,7 @@ static void remove_client_from_room_locked(int client_idx, bool is_abnormal_disc
     broadcast_room_packet(room, -1, MSG_RES_INFO,
         "[動態斷線偵測] 玩家【%s】已%s，Server 自動排除該玩家並無縫調整對局狀態！",
         leaving_nick, is_abnormal_disconnect ? "異常斷線" : "離開房間");
+    broadcast_gui_scoreboard(room);
 
     if (room->state == STATE_STORYTELLER_TURN ||
         room->state == STATE_OTHERS_SUBMIT ||
@@ -820,6 +912,7 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                 safe_copy(room->players[p_idx].nickname, MAX_NICK_LEN, params);
                 broadcast_room_packet(room, -1, MSG_RES_INFO,
                     "[房間通知] 玩家【%s】已將暱稱更新為【%s】！", old_nick, cli->nickname);
+                broadcast_gui_scoreboard(room);
             } else {
                 send_packet(cli->fd, MSG_RES_INFO, "[系統通知] 您的自訂暱稱已設定為：【%s】", cli->nickname);
             }
@@ -838,7 +931,8 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                 if (g_rooms[r].in_use && g_rooms[r].player_count > 0) {
                     cnt++;
                     off += snprintf(buf + off, sizeof(buf) - (size_t)off,
-                        "  * 房間【%s】 | 玩家數: %d/%d | 狀態: %s\n",
+                        "  * [%s] 房間【%s】 | 玩家數: %d/%d | 狀態: %s\n",
+                        g_rooms[r].is_gui_room ? "GUI" : "CLI",
                         g_rooms[r].room_id, count_online_in_room(&g_rooms[r]),
                         MAX_PLAYERS_IN_ROOM, state_to_str(g_rooms[r].state));
                 }
@@ -863,6 +957,11 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                 return;
             }
 
+            if (is_gui_room_name(params) && g_total_frames < MIN_PLAYERS_TO_PLAY * HAND_SIZE) {
+                send_packet(cli->fd, MSG_RES_ERROR, "103|海綿寶寶圖片牌庫數量不足，無法建立 GUI 房間");
+                return;
+            }
+
             int target_r = -1;
             for (int r = 0; r < MAX_ROOMS; ++r) {
                 if (g_rooms[r].in_use && strcmp(g_rooms[r].room_id, params) == 0) {
@@ -876,6 +975,7 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                         target_r = r;
                         memset(&g_rooms[r], 0, sizeof(Room));
                         g_rooms[r].in_use = true;
+                        g_rooms[r].is_gui_room = is_gui_room_name(params);
                         safe_copy(g_rooms[r].room_id, MAX_ROOM_LEN, params);
                         g_rooms[r].state = STATE_WAITING;
                         g_rooms[r].round_num = 1;
@@ -929,6 +1029,7 @@ static void handle_client_packet_locked(int client_idx, char *line) {
             broadcast_room_packet(tr, cli->fd, MSG_RES_INFO,
                 "[房間通知] 玩家【%s】作為 Player %d (第 %d 位玩家) 加入了房間【%s】！(目前共 %d 人)",
                 np->nickname, np->player_number, np->player_number, tr->room_id, tr->player_count);
+            broadcast_gui_scoreboard(tr);
             return;
         }
 
@@ -974,6 +1075,7 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                 room->players[i].score = 0;
                 room->players[i].hand_count = 0;
             }
+            broadcast_gui_scoreboard(room);
             shuffle_room_deck(room);
             room->round_num = 1;
             return;
@@ -1024,8 +1126,13 @@ static void handle_client_packet_locked(int client_idx, char *line) {
             safe_copy(room->current_clue, MAX_CLUE_LEN, clue);
 
             sync_player_hand(st);
-            send_packet(cli->fd, MSG_RES_INFO,
-                "[系統確認] 您已選出詞語牌「%s」並送出描述：「%s」。", st->chosen_word, room->current_clue);
+            if (room->is_gui_room) {
+                send_packet(cli->fd, MSG_RES_INFO,
+                    "[系統確認] 您已選出第 %d 張圖片並送出描述：「%s」。", card_idx, room->current_clue);
+            } else {
+                send_packet(cli->fd, MSG_RES_INFO,
+                    "[系統確認] 您已選出詞語牌「%s」並送出描述：「%s」。", st->chosen_word, room->current_clue);
+            }
             transition_to_others_submit(room);
             return;
         }
@@ -1053,7 +1160,11 @@ static void handle_client_packet_locked(int client_idx, char *line) {
             p->dialog_granted = false;
 
             sync_player_hand(p);
-            send_packet(cli->fd, MSG_RES_INFO, "[系統確認] 您已成功交出混淆詞語牌：「%s」！", p->chosen_word);
+            if (room->is_gui_room) {
+                send_packet(cli->fd, MSG_RES_INFO, "[系統確認] 您已成功交出第 %d 張混淆圖片！", card_idx);
+            } else {
+                send_packet(cli->fd, MSG_RES_INFO, "[系統確認] 您已成功交出混淆詞語牌：「%s」！", p->chosen_word);
+            }
             broadcast_room_packet(room, cli->fd, MSG_RES_INFO,
                 "[進度通知] 玩家【%s】已交出混淆詞語牌！", p->nickname);
 
@@ -1086,8 +1197,12 @@ static void handle_client_packet_locked(int client_idx, char *line) {
             p->vote_index = v_idx - 1;
             p->dialog_granted = false;
 
-            send_packet(cli->fd, MSG_RES_INFO,
-                "[系統確認] 您已成功投給 (%d) 「%s」！", v_idx, room->pool[v_idx - 1].word);
+            if (room->is_gui_room) {
+                send_packet(cli->fd, MSG_RES_INFO, "[系統確認] 您已成功投給第 (%d) 張圖片！", v_idx);
+            } else {
+                send_packet(cli->fd, MSG_RES_INFO,
+                    "[系統確認] 您已成功投給 (%d) 「%s」！", v_idx, room->pool[v_idx - 1].word);
+            }
             broadcast_room_packet(room, cli->fd, MSG_RES_INFO,
                 "[進度通知] 玩家【%s】已完成投票！", p->nickname);
 
@@ -1127,6 +1242,11 @@ static void handle_client_packet_locked(int client_idx, char *line) {
                 return;
             }
             const char *target_id = (strlen(params) > 0) ? params : room->room_id;
+            if (is_gui_room_name(target_id) != room->is_gui_room) {
+                send_packet(cli->fd, MSG_RES_ERROR,
+                    "110|模式不符：GUI 房間只能讀取 GUI 存檔，普通房間只能讀取普通存檔");
+                return;
+            }
             char target_path[128];
             snprintf(target_path, sizeof(target_path), "saves/room_%s.sav", target_id);
             struct stat st_buf;
@@ -1195,6 +1315,7 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "[Fatal Error] 無法載入 words.txt 或詞語數量不足 500 個！\n");
         return EXIT_FAILURE;
     }
+    load_frames_database();
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd < 0) {
@@ -1232,7 +1353,7 @@ int main(int argc, char *argv[]) {
     pthread_detach(tid);
 
     printf("============================================================\n");
-    printf("  《妙語說書人 Dixit》Stateful C Server 啟動成功\n");
+    printf("  《妙語說書人 Dixit》Stateful GUI+CLI C Server 啟動成功\n");
     char server_ip[INET_ADDRSTRLEN];
     safe_copy(server_ip, sizeof(server_ip), "127.0.0.1");
     struct ifaddrs *ifaddr = NULL;
@@ -1250,7 +1371,7 @@ int main(int argc, char *argv[]) {
         }
         freeifaddrs(ifaddr);
     }
-    printf("  詞語資料庫載入：%d 個不重複詞語\n", g_total_words);
+    printf("  詞語牌庫：%d 個 | 海綿寶寶圖片牌庫：%d 張\n", g_total_words, g_total_frames);
     printf("  Server IP：%s | 監聽 Port：%d | 階段限時：%d 秒\n",
            server_ip, port, g_round_timeout);
     printf("============================================================\n");
