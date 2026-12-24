@@ -1,0 +1,16 @@
+# 妙語說書人 (Dixit Online) - GUI 與測試環境所需套件清單 (Ubuntu / WSL)
+
+## 1. 系統與編譯套件 (apt)
+build-essential
+libgtk-3-dev
+pkg-config
+fonts-noto-cjk
+tmux
+unzip
+
+## 2. Python 套件 (pip，僅執行 download_spongebob_frames.py 下載圖片時需要)
+requests
+
+## 3. 一鍵安裝指令 (在 Ubuntu / WSL 終端機執行)
+# sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-config fonts-noto-cjk tmux unzip
+# pip3 install requests
